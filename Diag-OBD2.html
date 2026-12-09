@@ -1,0 +1,493 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Diag OBD2</title>
+<meta name="claude:search" content="Application web de diagnostic automobile OBD2 qui se connecte en Bluetooth Low Energy à un boîtier ELM327. On y lit et efface les codes défauts moteur, on voit l'état du témoin moteur, les valeurs en direct (régime, température, tension) et le numéro VIN. Interface sombre façon tableau de bord avec témoin ambre et mode démo intégré. Équivalent maison d'un scanner OBD ou d'applis comme Car Scanner ou Torque.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Barlow:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: outil d'atelier, direct et rassurant, phrases courtes.
+   IDEA: l'écran d'un scanner de diagnostic posé sur le tableau de bord.
+   PICTURE: le témoin moteur (symbole normalisé) en grand, éteint, bleu acier ou allumé ambre, avec le verdict.
+   COLOUR+TYPE: graphite, acier, ambre témoin, rouge défaut ; Barlow Condensed pour chiffres et titres, Barlow pour le texte.
+   LAYOUT: une colonne de 720px max : témoin + connexion, onglets Défauts / En direct / Véhicule, journal et aide repliés. */
+:root{color-scheme:light dark;--bg:light-dark(#eceeed,#111315);--panel:light-dark(#ffffff,#1b1e22);--line:light-dark(#d3d8db,#2b3036);--ink:light-dark(#14171a,#eef1f3);--mute:light-dark(#58616a,#98a2ab);--amber:light-dark(#a86d00,#f5a400);--amberbg:light-dark(#fff1d0,#2f2410);--red:light-dark(#c02a2a,#ff6b5e);--ok:light-dark(#21698a,#7cc7e8)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Barlow,system-ui,sans-serif;overflow-x:clip}
+.wrap{max-width:720px;margin:0 auto;padding:16px max(4vw,14px) 48px}
+h1,h2,.cond{font-family:"Barlow Condensed",Barlow,sans-serif}
+button{font:inherit;min-height:44px;border-radius:10px;border:1px solid var(--line);background:var(--panel);color:var(--ink);padding:0 16px;font-weight:600;cursor:pointer}
+button:focus-visible,a:focus-visible,summary:focus-visible{outline:3px solid var(--amber);outline-offset:2px}
+button.pri{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+button.warn{color:var(--red);border-color:color-mix(in srgb,var(--red) 45%,var(--line))}
+button:disabled{opacity:.45;cursor:default}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:18px}
+.row{display:flex;flex-wrap:wrap;gap:10px}
+.muted{color:var(--mute)}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<style>
+.top{display:flex;align-items:center;gap:12px;justify-content:space-between;margin-bottom:14px}
+.top h1{margin:0;font-size:34px;line-height:1.05;font-weight:700}
+.pill{display:inline-flex;align-items:center;gap:8px;font-size:14px;font-weight:600;padding:6px 12px;border-radius:99px;border:1px solid var(--line);background:var(--panel);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:60%}
+.dot{flex:none;width:9px;height:9px;border-radius:50%;background:var(--mute)}
+.pill.on .dot{background:var(--ok)}.pill.demo .dot{background:var(--amber)}
+</style>
+<header class="top"><h1>Diag OBD2</h1><span class="pill" id="pill"><span class="dot"></span><span id="pillTxt">Non connecté</span></span></header>
+
+<style>
+.hero{display:grid;grid-template-columns:minmax(0,150px) minmax(0,1fr);gap:18px;align-items:center}
+.mil{aspect-ratio:1;border-radius:20px;display:grid;place-items:center;background:color-mix(in srgb,var(--mute) 12%,transparent);transition:background .5s}
+.mil svg{width:80%;height:auto;fill:color-mix(in srgb,var(--mute) 55%,transparent);transition:fill .5s,filter .5s}
+.hero.lit .mil{background:var(--amberbg)}
+.hero.lit .mil svg{fill:var(--amber)}
+.hero.clean .mil svg{fill:var(--ok)}
+.verdict{font-family:"Barlow Condensed",Barlow,sans-serif;font-size:clamp(26px,6.5vw,38px);line-height:1.05;font-weight:700;margin:0 0 6px;text-wrap:balance}
+.sub{margin:0;color:var(--mute)}
+.note{margin:14px 0 0;padding:12px 14px;border-radius:12px;background:var(--amberbg);font-size:15px}
+.note[hidden]{display:none}
+@media(max-width:600px){.hero{grid-template-columns:minmax(0,104px) minmax(0,1fr);gap:14px}.mil{border-radius:16px}}
+</style>
+<section class="card">
+  <div class="hero" id="hero">
+    <div class="mil" aria-hidden="true"><svg viewBox="0 0 64 40"><path d="M20 2h22v4h-6v4h8l4 4h4v-4h6v22h-6v-4h-4l-6 8H22l-6-6h-4v6H6V12h6v6h4v-6l2-2h8V6h-6z"/></svg></div>
+    <div><p class="verdict" id="verdict">Branche le boîtier</p><p class="sub" id="sub">Prise OBD2 sous le volant, contact mis, puis « Connecter ».</p></div>
+  </div>
+  <div class="row" style="margin-top:16px">
+    <button class="pri" id="bConnect">Connecter le boîtier</button>
+    <button id="bDemo">Essayer en démo</button>
+    <button id="bDisc" hidden>Déconnecter</button>
+  </div>
+  <p class="note" id="btNote" hidden></p>
+</section>
+
+<style>
+.tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;padding:4px;margin:18px 0 12px;background:var(--panel);border:1px solid var(--line);border-radius:12px}
+.tabs button{border:0;background:none;color:var(--mute);padding:0 6px}
+.tabs button[aria-selected=true]{background:var(--ink);color:var(--bg)}
+.view[hidden]{display:none}
+</style>
+<nav class="tabs" role="tablist">
+  <button role="tab" aria-selected="true" data-v="dtc">Défauts</button>
+  <button role="tab" aria-selected="false" data-v="live">En direct</button>
+  <button role="tab" aria-selected="false" data-v="car">Véhicule</button>
+</nav>
+
+<style>
+.dtc{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 16px;padding:14px 0;border-top:1px solid var(--line)}
+.dtc:first-child{border-top:0;padding-top:0}.dtc:last-child{padding-bottom:0}
+.code{font-family:"Barlow Condensed",Barlow,sans-serif;font-size:30px;font-weight:700;line-height:1;white-space:nowrap}
+.tag{display:inline-block;font-size:13px;font-weight:600;padding:2px 8px;border-radius:6px;margin:0 6px 4px 0;background:color-mix(in srgb,var(--mute) 15%,transparent)}
+.tag.s{background:color-mix(in srgb,var(--red) 15%,transparent);color:var(--red)}
+.tag.p{background:var(--amberbg);color:var(--amber)}
+.desc{font-weight:600;margin:2px 0}
+.meta{margin:0 0 4px;font-size:14px;color:var(--mute)}
+.dtc a{color:var(--ok);font-size:15px;font-weight:600}
+.empty{margin:0;padding:18px 4px;color:var(--mute);text-align:center}
+.hint{font-size:14px;margin:12px 2px 0}
+</style>
+<section class="view" id="v-dtc">
+  <div class="row"><button class="pri" id="bRead" disabled>Lire les défauts</button><button class="warn" id="bClear" disabled>Effacer les défauts</button></div>
+  <div class="card" style="margin-top:12px" id="dtcList"><p class="empty">Connecte le boîtier pour lire les défauts.</p></div>
+  <p class="hint muted">P0… et P2… sont des codes standards, communs à toutes les marques. P1… sont propres au constructeur : « Rechercher » donne leur sens pour ta voiture.</p>
+</section>
+
+<style>
+.gauges{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;margin-top:12px}
+.g{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:12px 14px}
+.g .l{font-size:14px;color:var(--mute);line-height:1.25;min-height:2.5em}
+.g .v{font-family:"Barlow Condensed",Barlow,sans-serif;font-size:clamp(30px,8vw,40px);font-weight:700;line-height:1.1;font-variant-numeric:tabular-nums;white-space:nowrap}
+.g .v small{font-size:16px;font-weight:600;color:var(--mute);margin-left:4px}
+.bar{height:6px;border-radius:3px;background:color-mix(in srgb,var(--mute) 18%,transparent);overflow:hidden;margin-top:8px}
+.bar i{display:block;height:100%;width:0;background:var(--ok);transition:width .3s}
+.g.hot .bar i{background:var(--red)}.g.hot .v{color:var(--red)}
+</style>
+<section class="view" id="v-live" hidden>
+  <div class="row" style="align-items:center"><button class="pri" id="bLive" disabled>Démarrer</button><span class="muted" id="liveInfo" style="font-size:14px">Valeurs lues en boucle sur le calculateur moteur.</span></div>
+  <div class="gauges" id="gauges"></div>
+</section>
+
+<style>
+.kv{width:100%;border-collapse:collapse}
+.kv th{text-align:left;font-weight:500;color:var(--mute);padding:10px 12px 10px 0;width:42%;vertical-align:top}
+.kv td{padding:10px 0;font-weight:600;overflow-wrap:anywhere}
+.kv tr+tr>*{border-top:1px solid var(--line)}
+</style>
+<section class="view" id="v-car" hidden>
+  <div class="card"><table class="kv" id="carInfo"><tr><th>État</th><td>Pas encore connecté</td></tr></table></div>
+</section>
+
+<style>
+details{margin-top:16px;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:0 16px}
+summary{cursor:pointer;font-weight:600;min-height:48px;display:flex;align-items:center}
+details[open]{padding-bottom:16px}
+pre{background:var(--bg);border-radius:10px;padding:10px;font-size:13px;max-height:280px;overflow:auto;white-space:pre-wrap;word-break:break-all;margin:10px 0 0}
+.help ul{margin:0;padding-left:20px}.help li{margin:0 0 10px;font-size:15px}
+</style>
+<details class="help" id="help">
+  <summary>Quel boîtier, et comment ça marche</summary>
+  <ul>
+    <li>Il faut un boîtier <b>Bluetooth LE (4.0 ou plus)</b>, par exemple Vgate vLinker MC+ (version Bluetooth 4.0), Veepeak OBDCheck BLE ou BLE+, OBDLink CX. Les boîtiers en Bluetooth « classique » (OBDLink LX ou MX+, vLinker FS, ELM327 v1.5 à 5 €) ne sont pas joignables depuis une page web.</li>
+    <li><b>Android</b> : ouvre la page dans Chrome. <b>iPhone</b> : Safari ne gère pas le Bluetooth des pages web, utilise l'appli gratuite Bluefy.</li>
+    <li>Branche le boîtier sur la prise OBD2 (sous le volant), mets le contact, touche « Connecter » et choisis le boîtier dans la liste (souvent « OBDII », « vLinker », « IOS-Vlink » ou « VEEPEAK »).</li>
+    <li>L'appli lit le calculateur moteur, selon la norme OBD2. ABS, airbag, boîte automatique et confort demandent des outils propres à la marque.</li>
+    <li>Effacer un code ne répare rien : il revient si la panne est toujours là. Après un effacement, roule quelques jours avant une expertise ou un contrôle technique, le temps que les autotests antipollution se refassent.</li>
+  </ul>
+</details>
+<details id="logBox">
+  <summary>Journal des échanges avec le boîtier</summary>
+  <button id="bCopy">Copier le journal</button>
+  <pre id="log">Rien pour l'instant.</pre>
+</details>
+
+<style>
+.modal{position:fixed;inset:0;background:rgb(0 0 0/.55);display:grid;place-items:center;padding:16px;z-index:10}
+.modal[hidden]{display:none}
+.modal .card{max-width:440px;width:100%}
+.modal h2{margin:0 0 8px;font-size:28px;line-height:1.05}
+</style>
+<div class="modal" id="modal" hidden>
+  <div class="card" role="dialog" aria-modal="true" aria-labelledby="mT">
+    <h2 id="mT">Effacer les défauts ?</h2>
+    <p>Moteur arrêté, contact mis. Le témoin s'éteint, mais il se rallumera si la panne est toujours là. Les autotests antipollution repartent à zéro : roule quelques jours avant une expertise.</p>
+    <div class="row"><button class="warn" id="mOk">Effacer</button><button id="mNo">Annuler</button></div>
+  </div>
+</div>
+
+</div>
+<script>
+{
+const $=s=>document.querySelector(s);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const hex2=n=>Math.max(0,Math.min(255,Math.round(n))).toString(16).toUpperCase().padStart(2,'0');
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const enc=new TextEncoder(),dec=new TextDecoder();
+
+/* ---------- Base de codes standards (SAE J2012), en français ---------- */
+const DB={
+P0010:"Actionneur de calage d'arbre à cames A (banc 1) – circuit",P0011:"Calage arbre à cames A trop avancé ou performance (banc 1)",P0012:"Calage arbre à cames A trop retardé (banc 1)",
+P0016:"Corrélation vilebrequin / arbre à cames (banc 1, capteur A)",P0017:"Corrélation vilebrequin / arbre à cames (banc 1, capteur B)",
+P0030:"Chauffage sonde lambda amont (banc 1, sonde 1) – commande",P0036:"Chauffage sonde lambda aval (banc 1, sonde 2) – commande",
+P0068:"Incohérence pression collecteur / débit d'air / papillon",P0087:"Pression de rampe carburant trop basse",P0088:"Pression de rampe carburant trop élevée",
+P0089:"Régulateur de pression carburant – performance",P0093:"Fuite importante détectée dans le circuit carburant",
+P0100:"Débitmètre d'air – circuit",P0101:"Débitmètre d'air – plage / performance",P0102:"Débitmètre d'air – signal bas",P0103:"Débitmètre d'air – signal haut",
+P0105:"Capteur de pression collecteur (MAP) – circuit",P0106:"Capteur de pression collecteur – plage / performance",P0107:"Capteur de pression collecteur – signal bas",P0108:"Capteur de pression collecteur – signal haut",
+P0110:"Capteur température d'air d'admission – circuit",P0112:"Température d'air d'admission – signal bas",P0113:"Température d'air d'admission – signal haut",
+P0115:"Capteur température liquide de refroidissement – circuit",P0116:"Température liquide de refroidissement – plage / performance",P0117:"Température liquide de refroidissement – signal bas",P0118:"Température liquide de refroidissement – signal haut",
+P0120:"Capteur position papillon / pédale A – circuit",P0121:"Capteur position papillon A – plage / performance",P0122:"Capteur position papillon A – signal bas",P0123:"Capteur position papillon A – signal haut",
+P0125:"Moteur trop froid pour la régulation du mélange",P0128:"Thermostat : le moteur n'atteint pas sa température (thermostat ouvert ?)",
+P0130:"Sonde lambda amont (banc 1, sonde 1) – circuit",P0131:"Sonde lambda amont (B1S1) – tension basse",P0132:"Sonde lambda amont (B1S1) – tension haute",P0133:"Sonde lambda amont (B1S1) – réponse lente",P0134:"Sonde lambda amont (B1S1) – aucune activité",P0135:"Chauffage sonde lambda amont (B1S1) – circuit",
+P0136:"Sonde lambda aval (banc 1, sonde 2) – circuit",P0137:"Sonde lambda aval (B1S2) – tension basse",P0138:"Sonde lambda aval (B1S2) – tension haute",P0139:"Sonde lambda aval (B1S2) – réponse lente",P0140:"Sonde lambda aval (B1S2) – aucune activité",P0141:"Chauffage sonde lambda aval (B1S2) – circuit",
+P0150:"Sonde lambda amont (banc 2, sonde 1) – circuit",P0155:"Chauffage sonde lambda amont (B2S1) – circuit",
+P0171:"Mélange trop pauvre (banc 1)",P0172:"Mélange trop riche (banc 1)",P0174:"Mélange trop pauvre (banc 2)",P0175:"Mélange trop riche (banc 2)",
+P0190:"Capteur pression rampe carburant – circuit",P0191:"Capteur pression rampe carburant – plage / performance",P0192:"Capteur pression rampe carburant – signal bas",P0193:"Capteur pression rampe carburant – signal haut",
+P0200:"Injecteurs – circuit",P0217:"Surchauffe moteur",P0219:"Surrégime moteur",P0220:"Capteur position papillon / pédale B – circuit",P0230:"Pompe à carburant – circuit primaire",
+P0234:"Suralimentation excessive (turbo)",P0236:"Capteur de pression turbo A – plage / performance",P0237:"Capteur de pression turbo A – signal bas",P0238:"Capteur de pression turbo A – signal haut",
+P0243:"Électrovanne de régulation turbo (wastegate) A",P0299:"Pression de suralimentation insuffisante (turbo)",
+P0300:"Ratés d'allumage aléatoires ou sur plusieurs cylindres",P0313:"Ratés d'allumage détectés avec niveau de carburant bas",P0320:"Signal de régime moteur – circuit",
+P0325:"Capteur de cliquetis 1 (banc 1) – circuit",P0327:"Capteur de cliquetis 1 – signal bas",P0328:"Capteur de cliquetis 1 – signal haut",
+P0335:"Capteur position vilebrequin A – circuit",P0336:"Capteur position vilebrequin A – plage / performance",P0340:"Capteur position arbre à cames A (banc 1) – circuit",P0341:"Capteur position arbre à cames A – plage / performance",
+P0380:"Bougies de préchauffage (diesel) – circuit A",P0381:"Témoin de préchauffage – circuit",
+P0400:"Recirculation des gaz d'échappement (EGR) – débit",P0401:"EGR – débit insuffisant",P0402:"EGR – débit excessif",P0403:"EGR – circuit de commande",P0404:"EGR – plage / performance",P0405:"Capteur de position EGR A – signal bas",P0406:"Capteur de position EGR A – signal haut",
+P0420:"Catalyseur – efficacité sous le seuil (banc 1)",P0430:"Catalyseur – efficacité sous le seuil (banc 2)",
+P0440:"Circuit des vapeurs de carburant (EVAP) – dysfonctionnement",P0441:"EVAP – débit de purge incorrect",P0442:"EVAP – petite fuite détectée",P0443:"Électrovanne de purge EVAP – circuit",P0446:"Commande de mise à l'air EVAP – circuit",P0455:"EVAP – fuite importante (bouchon de réservoir ?)",P0456:"EVAP – très petite fuite",
+P0461:"Capteur de niveau de carburant – plage / performance",P0462:"Capteur de niveau de carburant – signal bas",P0463:"Capteur de niveau de carburant – signal haut",
+P0480:"Ventilateur de refroidissement 1 – circuit de commande",P0500:"Capteur de vitesse du véhicule A",P0501:"Capteur de vitesse du véhicule A – plage / performance",
+P0505:"Régulation du ralenti – dysfonctionnement",P0506:"Ralenti plus bas que prévu",P0507:"Ralenti plus haut que prévu",
+P0520:"Capteur / manocontact de pression d'huile – circuit",P0532:"Capteur de pression de climatisation – signal bas",
+P0545:"Capteur température gaz d'échappement (banc 1, capteur 1) – signal bas",P0546:"Capteur température gaz d'échappement (banc 1, capteur 1) – signal haut",
+P0562:"Tension du réseau de bord trop basse",P0563:"Tension du réseau de bord trop haute",P0571:"Contacteur de frein A – circuit",
+P0600:"Liaison de communication série – dysfonctionnement",P0601:"Calculateur moteur – erreur mémoire (somme de contrôle)",P0602:"Calculateur moteur – erreur de programmation",P0603:"Calculateur moteur – erreur mémoire permanente (KAM)",P0604:"Calculateur moteur – erreur mémoire RAM",P0605:"Calculateur moteur – erreur mémoire ROM",P0606:"Calculateur moteur – processeur",
+P0615:"Relais de démarreur – circuit",P0620:"Alternateur – circuit de commande",P0627:"Pompe à carburant A – circuit de commande",P0641:"Tension de référence capteurs A – circuit",P0645:"Relais du compresseur de climatisation – circuit",P0650:"Témoin moteur (MIL) – circuit de commande",P0670:"Boîtier de préchauffage – circuit de commande",
+P0700:"Boîte de vitesses : défaut enregistré dans son calculateur",P0705:"Capteur de position du levier de vitesses – circuit",P0715:"Capteur de vitesse d'entrée / turbine A – circuit",P0720:"Capteur de vitesse de sortie – circuit",P0730:"Rapport de vitesse incorrect",P0740:"Embrayage du convertisseur de couple – circuit",P0750:"Électrovanne de passage A",P0755:"Électrovanne de passage B",P0780:"Erreur de passage des vitesses",
+P2002:"Filtre à particules – efficacité sous le seuil (banc 1)",P2004:"Volets d'admission bloqués ouverts (banc 1)",P2096:"Correction de mélange après catalyseur – trop pauvre (banc 1)",P2097:"Correction de mélange après catalyseur – trop riche (banc 1)",
+P2101:"Moteur de papillon – plage / performance de la commande",P2135:"Incohérence entre capteurs de papillon / pédale A et B",P2138:"Incohérence entre capteurs de pédale D et E",
+P2187:"Mélange trop pauvre au ralenti (banc 1)",P2188:"Mélange trop riche au ralenti (banc 1)",P2195:"Sonde lambda B1S1 bloquée en pauvre",P2196:"Sonde lambda B1S1 bloquée en riche",
+P2263:"Système de suralimentation – performance",P2279:"Prise d'air à l'admission",P242F:"Filtre à particules – colmaté par les cendres",P2452:"Capteur de pression différentielle du FAP – circuit",P2453:"Capteur de pression différentielle du FAP – plage / performance",P2463:"Filtre à particules – accumulation de suie",
+P20E8:"AdBlue (réducteur) – pression trop basse",P20EE:"Catalyseur SCR (AdBlue) – efficacité sous le seuil (banc 1)",P2BAD:"Émissions de NOx trop élevées – cause inconnue",
+U0001:"Bus CAN haute vitesse – communication",U0073:"Bus de communication A hors service",U0100:"Perte de communication avec le calculateur moteur",U0101:"Perte de communication avec le calculateur de boîte",U0121:"Perte de communication avec le module ABS",U0140:"Perte de communication avec le boîtier habitacle (BSI / BCM)",U0155:"Perte de communication avec le combiné d'instruments"
+};
+for(let i=1;i<=12;i++)DB['P03'+String(i).padStart(2,'0')]=`Ratés d'allumage détectés – cylindre ${i}`;
+for(let i=1;i<=8;i++){DB['P020'+i]=`Injecteur cylindre ${i} – circuit`;DB['P035'+i]=`Bobine d'allumage ${'ABCDEFGH'[i-1]} – circuit (en général cylindre ${i})`;}
+
+const SYS={P:'Moteur / boîte',C:'Châssis (ABS, ESP, direction)',B:'Carrosserie (airbag, clim, éclairage)',U:'Réseau de communication'};
+const AREA={0:'Air / carburant',1:'Air / carburant',2:'Injection',3:'Allumage / ratés',4:'Antipollution (EGR, catalyseur, vapeurs)',5:'Vitesse, ralenti, entrées',6:'Calculateur et sorties',7:'Boîte de vitesses',8:'Boîte de vitesses',9:'Boîte de vitesses',A:'Hybride / électrique',B:'Hybride / électrique',C:'Hybride / électrique'};
+function info(code){
+  const L=code[0],d1=code[1],d2=code[2];
+  const gen=L==='P'?(d1==='0'||d1==='2'||(d1==='3'&&d2>='4')):(d1==='0'||d1==='3');
+  const area=(L==='P'&&d1==='0'&&AREA[d2])||SYS[L];
+  return{desc:DB[code]||null,gen,area};
+}
+const dtcName=w=>{const a=parseInt(w[0],16);return'PCBU'[a>>2]+(a&3)+w.slice(1).toUpperCase()};
+
+const WMI={VF1:'Renault',VF3:'Peugeot',VF7:'Citroën',VR3:'Peugeot',VR7:'Citroën',VR1:'DS',UU1:'Dacia',VSS:'Seat',VSK:'Nissan',TMB:'Škoda',WVW:'Volkswagen',WV1:'Volkswagen Utilitaires',WV2:'Volkswagen Utilitaires',WVG:'Volkswagen',WAU:'Audi',WUA:'Audi',WBA:'BMW',WBS:'BMW M',WMW:'Mini',WDD:'Mercedes-Benz',WDB:'Mercedes-Benz',W1K:'Mercedes-Benz',W1N:'Mercedes-Benz',WDC:'Mercedes-Benz',WME:'smart',W0L:'Opel',W0V:'Opel',WF0:'Ford',WP0:'Porsche',WP1:'Porsche',ZFA:'Fiat',ZAR:'Alfa Romeo',ZLA:'Lancia',SAL:'Land Rover',SAJ:'Jaguar',YV1:'Volvo',SB1:'Toyota',VNK:'Toyota',JMZ:'Mazda',JMB:'Mitsubishi',JF1:'Subaru',TSM:'Suzuki',KMH:'Hyundai',TMA:'Hyundai',KNA:'Kia',KNE:'Kia',U5Y:'Kia',XP7:'Tesla',LRW:'Tesla','5YJ':'Tesla',SJN:'Nissan',JN1:'Nissan'};
+const WMI2={JT:'Toyota',JH:'Honda',JS:'Suzuki',JN:'Nissan',KM:'Hyundai',KN:'Kia'};
+const brandOf=v=>v?(WMI[v.slice(0,3)]||WMI2[v.slice(0,2)]||''):'';
+const PROTO={1:'SAE J1850 PWM',2:'SAE J1850 VPW',3:'ISO 9141-2',4:'ISO 14230-4 KWP (5 bauds)',5:'ISO 14230-4 KWP (rapide)',6:'CAN ISO 15765-4 (11 bits, 500 kbit/s)',7:'CAN ISO 15765-4 (29 bits, 500 kbit/s)',8:'CAN ISO 15765-4 (11 bits, 250 kbit/s)',9:'CAN ISO 15765-4 (29 bits, 250 kbit/s)',10:'SAE J1939 CAN'};
+
+const LIVE=[
+ {p:0x0C,n:'Régime moteur',u:'tr/min',f:(a,b)=>(a*256+b)/4,max:7000,d:0},
+ {p:0x0D,n:'Vitesse',u:'km/h',f:a=>a,max:220,d:0},
+ {p:0x05,n:'Liquide de refroidissement',u:'°C',f:a=>a-40,max:130,d:0,hot:v=>v>=110},
+ {p:0x5C,n:'Huile moteur',u:'°C',f:a=>a-40,max:150,d:0,hot:v=>v>=130},
+ {p:0x42,n:'Tension calculateur',u:'V',f:(a,b)=>(a*256+b)/1000,max:16,d:1,hot:v=>v<11.5||v>15.5},
+ {p:0x04,n:'Charge moteur',u:'%',f:a=>a*100/255,max:100,d:0},
+ {p:0x11,n:'Position papillon',u:'%',f:a=>a*100/255,max:100,d:0},
+ {p:0x0B,n:'Pression admission',u:'kPa',f:a=>a,max:250,d:0},
+ {p:0x0F,n:"Air d'admission",u:'°C',f:a=>a-40,max:80,d:0},
+ {p:0x2F,n:'Niveau carburant',u:'%',f:a=>a*100/255,max:100,d:0},
+ {p:0x06,n:'Correction mélange court terme',u:'%',f:a=>(a-128)*100/128,min:-25,max:25,d:1},
+ {p:0x07,n:'Correction mélange long terme',u:'%',f:a=>(a-128)*100/128,min:-25,max:25,d:1,hot:v=>Math.abs(v)>=15}
+];
+const KIND={s:'Mémorisé',p:'En attente',perm:'Permanent'};
+const SVC=[0xfff0,0xffe0,0x18f0,0xffb0,'e7810a71-73ae-499d-8c15-faa9aef0c3f2','49535343-fe7d-4ae5-8fa9-9fafd205e455','6e400001-b5a3-f393-e0a9-e50e24dcca9e'];
+
+const S={tx:null,dev:null,demo:false,connected:false,busy:false,isCan:true,supported:new Set(),vin:'',brand:'',proto:'',elm:'',volt:'',mil:null,codes:null,live:false,name:''};
+
+/* ---------- Journal ---------- */
+const LOG=[];
+function log(s){LOG.push(new Date().toLocaleTimeString('fr-CH')+'  '+s);if(LOG.length>400)LOG.shift();if($('#logBox').open)$('#log').textContent=LOG.join('\n')}
+$('#logBox').addEventListener('toggle',()=>{if($('#logBox').open)$('#log').textContent=LOG.length?LOG.join('\n'):"Rien pour l'instant."});
+$('#bCopy').addEventListener('click',async()=>{try{await navigator.clipboard.writeText(LOG.join('\n'));$('#bCopy').textContent='Copié'}catch{$('#bCopy').textContent='Copie refusée'}setTimeout(()=>$('#bCopy').textContent='Copier le journal',1800)});
+
+/* ---------- Dialogue ELM327 ---------- */
+let rxBuf='',waiter=null,chain=Promise.resolve();
+function onData(t){rxBuf+=t;const i=rxBuf.indexOf('>');if(i>=0&&waiter){const out=rxBuf.slice(0,i);rxBuf=rxBuf.slice(i+1);const w=waiter;waiter=null;clearTimeout(w.t);w.res(out)}}
+function send(cmd,ms=4000,quiet=false){
+  const p=chain.then(()=>new Promise((res,rej)=>{
+    if(!S.tx){rej(new Error('off'));return}
+    rxBuf='';
+    waiter={res,t:setTimeout(()=>{waiter=null;rej(new Error('timeout'))},ms)};
+    if(!quiet)log('→ '+cmd);
+    S.tx(cmd+'\r').catch(e=>{if(waiter){clearTimeout(waiter.t);waiter=null}rej(e)});
+  })).then(r=>{if(!quiet)log('← '+(r.replace(/[\r\n]+/g,' ').trim()||'(vide)'));return r});
+  chain=p.catch(()=>{});
+  return p;
+}
+function msgs(raw){
+  const ls=raw.toUpperCase().split(/[\r\n]+/).map(s=>s.replace(/\s/g,'')).filter(Boolean);
+  const out=[];let cur=null;
+  for(const l of ls){
+    if(/^[0-9A-F]{3}$/.test(l)){cur={n:parseInt(l,16),h:''};out.push(cur);continue}
+    const m=l.match(/^([0-9A-F]):([0-9A-F]+)$/);
+    if(m){if(cur)cur.h+=m[2];continue}
+    if(/^[0-9A-F]+$/.test(l)&&l.length%2===0){out.push({h:l});cur=null}
+  }
+  return out.map(o=>o.n?o.h.slice(0,o.n*2):o.h);
+}
+function parseSupported(raw,base){
+  const pre='41'+hex2(base);let any=false;
+  for(const h of msgs(raw)){
+    if(!h.startsWith(pre))continue;
+    const bits=parseInt(h.slice(4,12),16);if(isNaN(bits))continue;any=true;
+    for(let i=0;i<32;i++)if(bits&(1<<(31-i)))S.supported.add(base+i+1);
+  }
+  return any;
+}
+function parseDTC(ms,mode){
+  const out=[];
+  for(const h of ms){
+    if(!h.startsWith(mode))continue;
+    let d=h.slice(2);
+    if(S.isCan){const n=parseInt(d.slice(0,2),16)||0;d=d.slice(2,2+n*4)}
+    for(let k=0;k+4<=d.length;k+=4){const w=d.slice(k,k+4);if(w!=='0000')out.push(dtcName(w))}
+  }
+  return out;
+}
+
+async function init(){
+  setVerdict('Initialisation…','Dialogue avec le boîtier.');
+  const r=await send('ATZ',6000).catch(()=>send('ATZ',6000));
+  S.elm=(r.match(/ELM327[^\r\n>]*/i)||[r.replace(/[\r\n>]+/g,' ').trim()])[0];
+  for(const c of['ATE0','ATL0','ATS0','ATH0','ATAT1','ATSP0'])await send(c).catch(()=>{});
+  try{S.volt=((await send('ATRV')).match(/\d+(\.\d+)?\s*V/i)||[''])[0]}catch{}
+  setVerdict('Recherche du protocole…',"Jusqu'à 20 secondes. Le contact doit être mis.");
+  const r0=await send('0100',25000);
+  if(!parseSupported(r0,0))throw new Error('ecu');
+  for(const b of[0x20,0x40]){if(!S.supported.has(b))break;try{if(!parseSupported(await send('01'+hex2(b)),b))break}catch{break}}
+  try{const p=(await send('ATDPN')).toUpperCase().replace(/[^0-9A-C]/g,'');const n=parseInt(p.slice(-1),16);S.isCan=n>=6;S.proto=PROTO[n]||p}catch{}
+}
+async function readStatus(){
+  try{const ms=msgs(await send('0101')).filter(h=>h.startsWith('4101'));
+    if(ms.length)S.mil=ms.some(h=>parseInt(h.slice(4,6),16)&0x80)}catch{}
+}
+async function readVIN(){
+  try{const ms=msgs(await send('0902',8000)).filter(h=>h.startsWith('4902'));
+    let s='';for(const h of ms){const d=h.slice(6);for(let i=0;i+2<=d.length;i+=2){const c=parseInt(d.slice(i,i+2),16);if(c>=48&&c<=90)s+=String.fromCharCode(c)}}
+    s=s.replace(/[^A-HJ-NPR-Z0-9]/g,'');if(s.length>=17){S.vin=s.slice(-17);S.brand=brandOf(S.vin)}}catch{}
+}
+async function readDTC(){
+  if(!S.connected)return;
+  busy(true);setVerdict('Lecture des défauts…','Codes mémorisés, en attente et permanents.');
+  const map=new Map();let answered=false;
+  for(const[cmd,mode,k]of[['03','43','s'],['07','47','p'],['0A','4A','perm']]){
+    try{const raw=await send(cmd,10000);const ms=msgs(raw);if(ms.some(h=>h.startsWith(mode)))answered=true;
+      for(const c of parseDTC(ms,mode)){if(!map.has(c))map.set(c,new Set());map.get(c).add(k)}}catch(e){if(e.message==='off')break}
+  }
+  await readStatus();
+  S.codes=[...map].map(([c,k])=>({c,k}));
+  renderDTC();busy(false);
+  const n=S.codes.length;
+  if(!answered&&!n){setVerdict('La voiture ne répond pas','Mets le contact (ou démarre), puis « Lire les défauts ».','');return}
+  if(!n)setVerdict('Aucun défaut moteur',S.mil?'Le témoin moteur est pourtant signalé allumé.':'Le calculateur moteur ne signale rien.',S.mil?'lit':'clean');
+  else setVerdict(`${n} défaut${n>1?'s':''} trouvé${n>1?'s':''}`,S.mil?'Témoin moteur allumé.':'Témoin moteur éteint pour l’instant.',S.mil||S.codes.some(x=>x.k.has('s'))?'lit':'');
+}
+async function clearDTC(){
+  busy(true);setVerdict('Effacement…','');
+  try{const ms=msgs(await send('04',10000));
+    if(ms.some(h=>h.startsWith('44'))){busy(false);await readDTC();if(!S.codes.length)setVerdict('Défauts effacés','Le témoin est éteint. Il se rallumera si la panne revient.','clean');return}
+    setVerdict("L'effacement a été refusé",'Coupe le moteur, laisse le contact mis et réessaie.','')}catch{setVerdict('Pas de réponse','Le boîtier ne répond plus.','')}
+  busy(false);
+}
+
+/* ---------- Valeurs en direct ---------- */
+function liveList(){return LIVE.filter(x=>!S.supported.size||S.supported.has(x.p))}
+function renderGauges(){
+  const l=liveList();
+  $('#gauges').innerHTML=l.length?l.map(x=>`<div class="g" id="g${x.p}"><div class="l">${esc(x.n)}</div><div class="v"><span>–</span><small>${esc(x.u)}</small></div><div class="bar"><i></i></div></div>`).join(''):'<p class="empty">Aucune mesure standard disponible.</p>';
+}
+function setGauge(x,v){
+  const el=document.getElementById('g'+x.p);if(!el)return;
+  el.querySelector('.v span').textContent=v.toLocaleString('fr-CH',{minimumFractionDigits:x.d,maximumFractionDigits:x.d});
+  const mn=x.min||0;el.querySelector('.bar i').style.width=Math.max(0,Math.min(100,(v-mn)/(x.max-mn)*100))+'%';
+  el.classList.toggle('hot',!!(x.hot&&x.hot(v)));
+}
+async function liveLoop(){
+  const l=liveList();let rounds=0,t0=performance.now();
+  while(S.live&&S.connected){
+    for(const x of l){
+      if(!S.live||!S.connected)break;
+      try{const h=msgs(await send('01'+hex2(x.p),2500,true)).find(m=>m.startsWith('41'+hex2(x.p)));
+        if(h){const a=parseInt(h.slice(4,6),16),b=parseInt(h.slice(6,8),16)||0;if(!isNaN(a))setGauge(x,x.f(a,b))}}catch(e){if(e.message==='off')break}
+    }
+    rounds++;$('#liveInfo').textContent=`Mise à jour toutes les ${((performance.now()-t0)/rounds/1000).toLocaleString('fr-CH',{maximumFractionDigits:1})} s`;
+    await sleep(120);
+  }
+}
+function setLive(on){
+  S.live=on&&S.connected;$('#bLive').textContent=S.live?'Arrêter':'Démarrer';
+  if(S.live)liveLoop();else $('#liveInfo').textContent='Valeurs lues en boucle sur le calculateur moteur.';
+}
+
+/* ---------- Interface ---------- */
+function setVerdict(t,s,state){$('#verdict').textContent=t;$('#sub').textContent=s||'';if(state!==undefined)$('#hero').className='hero '+state}
+function showNote(t){const n=$('#btNote');n.textContent=t;n.hidden=!t}
+function busy(on){
+  S.busy=on;const c=S.connected;
+  $('#bRead').disabled=on||!c;$('#bClear').disabled=on||!c;$('#bLive').disabled=on||!c;
+  $('#bConnect').disabled=on||c;$('#bDemo').disabled=on||c;
+}
+function updateConn(){
+  const p=$('#pill');p.className='pill'+(S.connected?(S.demo?' demo':' on'):'');
+  $('#pillTxt').textContent=S.connected?(S.demo?'Démo':S.name):'Non connecté';
+  $('#bConnect').hidden=S.connected;$('#bDemo').hidden=S.connected;$('#bDisc').hidden=!S.connected;
+  busy(S.busy);
+}
+function renderDTC(){
+  const el=$('#dtcList');
+  if(!S.codes){el.innerHTML='<p class="empty">Connecte le boîtier pour lire les défauts.</p>';return}
+  if(!S.codes.length){el.innerHTML='<p class="empty">Aucun code défaut dans le calculateur moteur.</p>';return}
+  el.innerHTML=S.codes.map(({c,k})=>{const i=info(c);const q=encodeURIComponent(`${c} ${S.brand} code défaut`.replace(/\s+/g,' '));
+    return`<div class="dtc"><div class="code">${esc(c)}</div><div><div>${[...k].map(t=>`<span class="tag ${t}">${KIND[t]}</span>`).join('')}</div><p class="desc">${esc(i.desc||(i.gen?'Code standard non répertorié ici':'Code propre au constructeur'))}</p><p class="meta">${esc(i.area)} · ${i.gen?'standard OBD2':'constructeur'}</p><a href="https://www.google.com/search?q=${q}" target="_blank" rel="noopener">Rechercher ${esc(c)}${S.brand?' '+esc(S.brand):''} ↗</a></div></div>`}).join('');
+}
+function renderCar(){
+  const rows=[['Marque (d’après le VIN)',S.brand||(S.vin?'Non reconnue':'–')],['VIN',S.vin||'Non communiqué'],['Protocole',S.proto||'–'],['Boîtier',(S.elm||'–')+(S.demo?' – données simulées':'')],['Tension batterie',S.volt||'–'],['Mesures disponibles',S.supported.size?`${liveList().length} affichées, ${S.supported.size} au total`:'–']];
+  $('#carInfo').innerHTML=rows.map(([a,b])=>`<tr><th>${esc(a)}</th><td>${esc(b)}</td></tr>`).join('');
+}
+function resetState(){Object.assign(S,{supported:new Set(),vin:'',brand:'',proto:'',elm:'',volt:'',mil:null,codes:null,isCan:true})}
+async function start(){
+  S.connected=true;resetState();updateConn();showNote('');renderDTC();
+  busy(true);
+  try{await init()}catch(e){
+    busy(false);renderCar();
+    if(e.message==='ecu')setVerdict('Le boîtier répond, pas la voiture','Mets le contact (ou démarre le moteur), puis « Lire les défauts ».','');
+    else setVerdict('Le boîtier ne répond pas','Débranche-le quelques secondes, rebranche, puis reconnecte. Détails dans le journal.','');
+    return}
+  await readVIN();renderCar();renderGauges();busy(false);
+  await readDTC();
+}
+function onLost(){
+  if(!S.connected)return;
+  S.connected=false;S.tx=null;S.live=false;$('#bLive').textContent='Démarrer';updateConn();
+  setVerdict('Connexion perdue','Touche « Connecter » pour reprendre.','');log('— déconnecté');
+}
+function btProblem(){
+  const ios=/iPhone|iPad|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+  if(!navigator.bluetooth)return ios?"Ici, le Bluetooth n'est pas accessible : Safari et l'appli Claude ne le permettent pas sur iPhone. Ouvre l'appli dans le navigateur gratuit Bluefy. La démo marche partout.":"Ici, le Bluetooth n'est pas accessible. Sur Android, ouvre l'appli dans Chrome (pas dans l'appli Claude). La démo marche partout.";
+  try{const pol=document.permissionsPolicy||document.featurePolicy;if(pol&&pol.allowsFeature&&!pol.allowsFeature('bluetooth'))return"Le Bluetooth est bloqué dans cette fenêtre, car la page est affichée à l'intérieur d'une autre. Ouvre le fichier de l'appli directement dans Chrome ou Bluefy. La démo marche ici.";}catch{}
+  return'';
+}
+async function connectReal(){
+  const pb=btProblem();if(pb){showNote(pb);return}
+  try{if(navigator.bluetooth.getAvailability&&!(await navigator.bluetooth.getAvailability())){showNote('Active le Bluetooth du téléphone, puis réessaie.');return}}catch{}
+  let dev;
+  try{dev=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:SVC})}
+  catch(e){showNote(e.name==='NotFoundError'?"Aucun boîtier choisi. Vérifie qu'il est branché (voyant allumé) et réessaie.":e.name==='SecurityError'?'Le Bluetooth est bloqué ici. Ouvre la page directement dans Chrome ou Bluefy.':'Bluetooth : '+e.message);return}
+  setVerdict('Connexion…','Liaison avec '+(dev.name||'le boîtier')+'.','');busy(true);
+  try{
+    const gatt=await dev.gatt.connect();let rx,tx;
+    for(const s of await gatt.getPrimaryServices()){let cs;try{cs=await s.getCharacteristics()}catch{continue}
+      const n=cs.find(c=>c.properties.notify||c.properties.indicate),w=cs.find(c=>c.properties.writeWithoutResponse||c.properties.write);
+      if(n&&w){rx=n;tx=w;break}}
+    if(!rx)throw new Error('nochar');
+    await rx.startNotifications();
+    rx.addEventListener('characteristicvaluechanged',e=>onData(dec.decode(e.target.value)));
+    dev.addEventListener('gattserverdisconnected',onLost);
+    S.dev=dev;S.demo=false;S.name=dev.name||'Boîtier BLE';
+    S.tx=async s=>{const b=enc.encode(s);for(let i=0;i<b.length;i+=20){const part=b.slice(i,i+20);
+      if(tx.properties.writeWithoutResponse&&tx.writeValueWithoutResponse)await tx.writeValueWithoutResponse(part);
+      else if(tx.writeValueWithResponse)await tx.writeValueWithResponse(part);else await tx.writeValue(part)}};
+    busy(false);await start();
+  }catch(e){
+    busy(false);try{dev.gatt.disconnect()}catch{}
+    setVerdict('Boîtier non reconnu',e.message==='nochar'||e.name==='NotFoundError'?'Il ne propose pas de liaison Bluetooth LE compatible : c\'est sans doute un modèle Bluetooth classique.':'Erreur : '+e.message,'');
+    log('✕ '+(e.name||'')+' '+e.message);
+  }
+}
+
+/* ---------- Mode démo : un faux ELM327 qui répond comme une Peugeot avec 3 défauts ---------- */
+function demoTransport(){
+  let codes=['0171','0420'],pend=['0301'];const vin='VF3LCYHZPJS123456',t0=performance.now();
+  const vinFrames=()=>{const d='490201'+[...vin].map(c=>hex2(c.charCodeAt(0))).join('');const f=['014','0:'+d.slice(0,12)];for(let i=12,n=1;i<d.length;i+=14,n++)f.push(n+':'+d.slice(i,i+14).padEnd(14,'0'));return f.join('\r')};
+  const reply=c=>{
+    if(c==='ATZ')return'ELM327 v1.5';if(c==='ATRV')return'12.6V';if(c==='ATDPN')return'A6';if(c.startsWith('AT'))return'OK';
+    if(c==='0100')return'SEARCHING...\r4100FFFFFFFF';if(c==='0120')return'4120FFFFFFFF';if(c==='0140')return'4140FFFFFFFE';
+    if(c==='0101')return'4101'+hex2((codes.length?0x80:0)|codes.length)+'07E500';
+    if(c==='03')return'43'+hex2(codes.length)+codes.join('');if(c==='07')return'47'+hex2(pend.length)+pend.join('');
+    if(c==='0A')return'NO DATA';if(c==='04'){codes=[];pend=[];return'44'}if(c==='0902')return vinFrames();
+    const t=(performance.now()-t0)/1000,rpm=850+(1+Math.sin(t/3))*900,w=v=>hex2(v>>8)+hex2(v&255);
+    const V={'0C':w(Math.round(rpm*4)),'0D':hex2(Math.max(0,(rpm-950)/28)),'05':hex2(89+Math.sin(t/9)+40),'5C':hex2(96+40),'42':w(14120+Math.round(Math.sin(t)*60)),'04':hex2((22+14*(1+Math.sin(t/3)))*2.55),'11':hex2((11+9*(1+Math.sin(t/3)))*2.55),'0B':hex2(34+28*(1+Math.sin(t/3))),'0F':hex2(24+40),'2F':hex2(62*2.55),'06':hex2(128+(Math.sin(t*1.7)*3)*1.28),'07':hex2(128+12.5*1.28)};
+    const pid=c.slice(2);return c.startsWith('01')&&V[pid]?'41'+pid+V[pid]:'NO DATA';
+  };
+  return async s=>{const c=s.replace(/\r/g,'').trim().toUpperCase();const r=reply(c);setTimeout(()=>onData(r+'\r\r>'),c==='0100'?900:c.length<=4&&!c.startsWith('AT')&&!c.startsWith('01')?300:40)};
+}
+
+/* ---------- Événements ---------- */
+$('#bConnect').addEventListener('click',connectReal);
+$('#bDemo').addEventListener('click',()=>{S.demo=true;S.name='Démo';S.tx=demoTransport();log('— mode démo (données simulées)');start()});
+$('#bDisc').addEventListener('click',()=>{if(S.demo){S.tx=null;S.demo=false;onLost();setVerdict('Démo terminée','Branche un vrai boîtier, ou relance la démo.','')}else{try{S.dev.gatt.disconnect()}catch{}onLost()}});
+$('#bRead').addEventListener('click',readDTC);
+$('#bClear').addEventListener('click',()=>{$('#modal').hidden=false;$('#mNo').focus()});
+$('#mNo').addEventListener('click',()=>{$('#modal').hidden=true});
+$('#mOk').addEventListener('click',()=>{$('#modal').hidden=true;clearDTC()});
+$('#modal').addEventListener('click',e=>{if(e.target.id==='modal')$('#modal').hidden=true});
+$('#bLive').addEventListener('click',()=>setLive(!S.live));
+document.querySelectorAll('.tabs button').forEach(b=>b.addEventListener('click',()=>{
+  document.querySelectorAll('.tabs button').forEach(x=>x.setAttribute('aria-selected',x===b));
+  for(const v of['dtc','live','car'])$('#v-'+v).hidden=v!==b.dataset.v;
+  if(b.dataset.v!=='live'&&S.live)setLive(false);
+}));
+renderGauges();
+const pb=btProblem();if(pb)showNote(pb);
+}
+</script>
+</body>
+</html>
